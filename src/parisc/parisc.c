@@ -1106,7 +1106,9 @@ static hppa_device_t *find_hppa_device_by_hpa(unsigned long hpa)
 
     for (i = 0; i < (MAX_DEVICES-1); i++) {
         dev = parisc_devices + i;
-        if (dev && hpa_equal(dev->hpa, hpa)) {
+        if (!dev->hpa)
+            break;      /* end of the list: the empty slots have no IODC */
+        if (hpa_equal(dev->hpa, hpa)) {
             // found it.
             return dev;
         }
@@ -1121,6 +1123,25 @@ static hppa_device_t *find_hppa_device_by_hpa(unsigned long hpa)
         }
     }
 
+    return NULL;
+}
+
+/*
+ * PAT firmware names a PCI function by its PCI config address (bdf << 8),
+ * as PDC_PAT_IO_GET_PCI_CONFIG_FROM_HW returns it. HP-UX 11.31 then reads
+ * the IODC of a PCI disk with that address, to see if dumps can use block I/O.
+ */
+static hppa_device_t *find_pci_device_by_config_addr(unsigned long addr)
+{
+    int i;
+
+    if (addr & 0xff)
+        return NULL;
+    for (i = 0; i < curr_pci_devices; i++) {
+        hppa_device_t *dev = hppa_pci_devices + i;
+        if (dev->pci && dev->pci->bdf == (addr >> 8))
+            return dev;
+    }
     return NULL;
 }
 
@@ -2126,8 +2147,10 @@ static int pdc_iodc(unsigned long *arg, unsigned long narrow_mode)
             // dev = find_hpa_device(hpa);
             // searches for 0xf1041000
             dev = find_hppa_device_by_hpa(hpa);
-            // printf("pdc_iodc found dev %p\n", dev);
             if (!dev)
+                dev = find_pci_device_by_config_addr(hpa);
+            // printf("pdc_iodc found dev %p\n", dev);
+            if (!dev || !dev->iodc)
                 return -4; // not found
 
             iodc_p = dev->iodc;
