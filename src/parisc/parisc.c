@@ -2753,7 +2753,7 @@ static int pdc_lan_station_id(unsigned long *arg)
     8b10000f3c000001 fffffffffed30800 -   8b 10 00 0f 3c 00 00 01 fffffffffed30800
 #endif
 #define MAX_IRT_TABLE_ENTRIES   24
-#define IOSAPIC_HPA             0xfffffffffed30800ULL
+#define IOSAPIC_HPA             (F_EXTEND(pci_hpa) + 0x800) /* in Elroy 0 */
 #define ELROY_IRQS              8 /* IOSAPIC IRQs */
 static int irt_table_entries;
 static u32 irt_table[MAX_IRT_TABLE_ENTRIES * 16/sizeof(u32)];
@@ -4456,6 +4456,8 @@ void __VISIBLE start_parisc_firmware(void)
         static struct pdc_iodc pluto_iodc;
         hppa_device_t *sba = find_hpa_device(F_EXTEND(ASTRO_HPA));
 
+        hppa_sba_pluto = 1;
+
         if (sba) {
             pluto_iodc = *sba->iodc;
             pluto_iodc.hversion_model = 0x0088;  /* hv 0x880: Pluto */
@@ -4465,6 +4467,30 @@ void __VISIBLE start_parisc_firmware(void)
         }
         writeq((void *)F_EXTEND(ASTRO_HPA + 0x2300), 0x40000000ULL);
         writeq((void *)F_EXTEND(ASTRO_HPA + 0x2308), 0xffffffffc0000000ULL);
+
+        /*
+         * The LBAs of a Pluto are Mercury chips at 0xfed20000 + rope *
+         * 0x2000 (rp3410), and QEMU puts its Elroys there. The HP-UX 11.31
+         * graphics driver gvid uses that address and wants a Mercury.
+         */
+        {
+            static struct pdc_iodc mercury_iodc[4];
+            hppa_device_t *dev;
+            int n = 0;
+
+            for (dev = parisc_devices; dev->hpa; dev++) {
+                if ((dev->iodc->type & 0x1f) != HPHW_BRIDGE ||
+                    (u32)dev->hpa < ELROY0_HPA || n >= 4)
+                    continue;
+                dev->hpa -= 0x10000;
+                mercury_iodc[n] = *dev->iodc;
+                mercury_iodc[n].hversion = 0x0030;  /* hv 0x783: Mercury */
+                dev->iodc = &mercury_iodc[n++];
+            }
+            pci_hpa -= 0x10000;
+            hppa_port_pci_cmd  = pci_hpa + 0x040;
+            hppa_port_pci_data = pci_hpa + 0x048;
+        }
     }
 #endif
 

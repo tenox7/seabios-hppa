@@ -516,6 +516,7 @@ static void mch_mem_addr_setup(struct pci_device *dev, void *arg)
  * directed ELMMIO instead of the distributed LMMIO region.
  */
 #define PARISC_MMIO_LIMIT       0x40000
+int hppa_sba_pluto;     /* A400 with sba-pluto: set by parisc.c */
 
 #if CONFIG_PARISC
 static int dino_pci_slot_get_irq(struct pci_device *pci, int pin)
@@ -1278,6 +1279,27 @@ static int pci_bios_init_root_regions_io(struct pci_bus *bus)
     return 0;
 }
 
+#if CONFIG_PARISC
+/*
+ * Where the big BARs of the bus end: pci_region_map_entries() gives them
+ * add_lmmio_directed_range(), up from SEABIOS_HPPA_GFX_START.
+ */
+static unsigned long parisc_big_bars_end(struct pci_bus *bus)
+{
+    unsigned long addr = SEABIOS_HPPA_GFX_START;
+    struct pci_region_entry *entry;
+    int type;
+
+    for (type = 0; type < PCI_REGION_TYPE_COUNT; type++) {
+        hlist_for_each_entry(entry, &bus->r[type].list, node) {
+            if (entry->size > PARISC_MMIO_LIMIT)
+                addr = ALIGN(addr, entry->size) + entry->size;
+        }
+    }
+    return addr;
+}
+#endif
+
 static int pci_bios_init_root_regions_mem(struct pci_bus *bus)
 {
     struct pci_region *r_end = &bus->r[PCI_REGION_TYPE_PREFMEM];
@@ -1288,6 +1310,25 @@ static int pci_bios_init_root_regions_mem(struct pci_bus *bus)
         r_end = r_start;
         r_start = &bus->r[PCI_REGION_TYPE_PREFMEM];
     }
+#if CONFIG_PARISC
+    if (hppa_sba_pluto) {
+        /*
+         * Pluto: the small BARs go right above the big ones, the
+         * non-prefetchable ones first. HP-UX 11.31 gvid maps 64 MB from
+         * the register BAR of a Radeon 7500, and that range must not
+         * overlap the frame buffer or the I/O ports at 0xff000000.
+         */
+        r_start = &bus->r[PCI_REGION_TYPE_MEM];
+        r_end = &bus->r[PCI_REGION_TYPE_PREFMEM];
+        r_start->base = F_EXTEND(ALIGN(parisc_big_bars_end(bus),
+                                       pci_region_align(r_start)));
+        r_end->base = ALIGN(r_start->base + pci_region_sum(r_start),
+                            pci_region_align(r_end));
+        if (r_end->base + pci_region_sum(r_end) > pcimem_end)
+            return -1;
+        return 0;
+    }
+#endif
     u64 sum = pci_region_sum(r_end);
     u64 align = pci_region_align(r_end);
     r_end->base = ALIGN_DOWN((pcimem_end - sum), align);
