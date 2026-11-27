@@ -2928,7 +2928,7 @@ static int pdc_pat_cell(unsigned long *arg, unsigned long narrow_mode)
             view = ARG5;
             dev = find_hppa_device_by_index(0, hpa_index, 0); /* root devices */
             if (!dev)
-                return PDC_NE_MOD; // Module not found
+                return PDC_NE_CELL_MOD; /* end of list: HP-UX 11.31 wants -7 */
 
             if (pdc_debug & DEBUG_PDC) {
                 printf("PDC_FIND_MODULE dev=%p hpa=%lx %s ", dev, dev ? dev->hpa:0UL, hpa_name(dev->hpa));
@@ -3013,12 +3013,18 @@ Found devices:
                 n++; mb->mod[n] = (unsigned long) 0x00UL;
                 n++; mb->mod[n] = (unsigned long) 0x3fUL;
                 n++; mb->mod[n] = (unsigned long) 0x8000000000000001UL; // LLMIO
+                /* The I/O view is what PCI sees: 32-bit LMMIO addresses.
+                 * HP-UX 11.31 pat_valid_addr_range() rejects others. */
                 if (MAP_ALL_ON_PCI0) {
-                  n++; mb->mod[n] = F_EXTEND(SEABIOS_HPPA_GFX_START); // LLMIO hack all on PCI0
-                  n++; mb->mod[n] = F_EXTEND(SEABIOS_LMMIO_DIST_BASE_ADDR) + SEABIOS_LMMIO_DIST_BASE_SIZE - 1;
+                  n++; mb->mod[n] = SEABIOS_HPPA_GFX_START; // LLMIO hack all on PCI0
+                  n++; mb->mod[n] = SEABIOS_LMMIO_DIST_BASE_ADDR + SEABIOS_LMMIO_DIST_BASE_SIZE - 1;
                 } else {
-                  n++; mb->mod[n] = F_EXTEND(SEABIOS_LMMIO_DIST_BASE_ADDR);
-                  n++; mb->mod[n] = F_EXTEND(SEABIOS_LMMIO_DIST_BASE_ADDR) + SEABIOS_LMMIO_DIST_BASE_SIZE / ROPES_PER_IOC - 1;
+                  n++; mb->mod[n] = SEABIOS_LMMIO_DIST_BASE_ADDR;
+                  n++; mb->mod[n] = SEABIOS_LMMIO_DIST_BASE_ADDR + SEABIOS_LMMIO_DIST_BASE_SIZE / ROPES_PER_IOC - 1;
+                }
+                if (view == PA_VIEW) {
+                  mb->mod[n-1] = F_EXTEND(mb->mod[n-1]);
+                  mb->mod[n] = F_EXTEND(mb->mod[n]);
                 }
 #if 0
                 n++; mb->mod[n] = (unsigned long) 0x40000001a1701; // Directed Range set
@@ -3294,6 +3300,11 @@ static int pdc_pat_io(unsigned long *arg)
     u8 offs;
 
     switch (option) {
+        case 0: /* number of I/O slot entries (HP-UX 11.31 pat_io_get) */
+            if (cell != DEFAULT_CELL_NUM)
+                return PDC_INVALID_ARG;
+            result[0] = 0;  /* none: no hot-plug slot data */
+            return PDC_OK;
         case PDC_PAT_IO_GET_PCI_ROUTING_TABLE_SIZE:
             if (cell != DEFAULT_CELL_NUM)
                 return PDC_INVALID_ARG;
@@ -3304,6 +3315,16 @@ static int pdc_pat_io(unsigned long *arg)
                 return PDC_INVALID_ARG;
             memcpy(result, irt_table, irt_table_entries * 16);
             return PDC_OK;
+        case PDC_PAT_IO_SET_HARD_FAIL_ENABLE:
+        case PDC_PAT_IO_CLR_HARD_FAIL_ENABLE:
+            return PDC_OK;  /* no hard-fail mode in QEMU */
+        case PDC_PAT_IO_GET_HARD_FAIL_ENABLE:
+            result[0] = 0;  /* HFE bit off */
+            return PDC_OK;
+        case PDC_PAT_IO_GET_HINT_TABLE_SIZE:
+        case PDC_PAT_IO_GET_HINT_TABLE:
+            /* No PCI bus walk hints. HP-UX 11.31 takes INVALID_ARG as "none". */
+            return PDC_INVALID_ARG;
         case PDC_PAT_IO_PCI_CONFIG_READ:
             bdf = ARG3 >> 8; /* each fn has 256 bytes config space */
             offs = ARG3 & 0xff;
@@ -4399,6 +4420,30 @@ void __VISIBLE start_parisc_firmware(void)
     }
     parisc_devices = current_machine->device_list;
     strtcpy(qemu_machine, str, sizeof(qemu_machine));
+
+#if defined(__LP64__)
+    /*
+     * QEMU's A400 can show its Astro as a Pluto (zx1) SBA, which HP-UX 11.31
+     * wants. Its IOC registers are then at +0x2000, and the firmware gives
+     * the OS a safe I/O virtual address space in IBASE/IMASK: 1 GB at 1 GB,
+     * between the low memory (at most 1 GB on the A400) and LMMIO.
+     */
+    if (current_machine == &machine_A400 &&
+        romfile_loadint("/etc/hppa/sba-pluto", 0)) {
+        static struct pdc_iodc pluto_iodc;
+        hppa_device_t *sba = find_hpa_device(F_EXTEND(ASTRO_HPA));
+
+        if (sba) {
+            pluto_iodc = *sba->iodc;
+            pluto_iodc.hversion_model = 0x0088;  /* hv 0x880: Pluto */
+            pluto_iodc.hversion = 0x0000;
+            pluto_iodc.sversion_model = 0x0006; /* sv 0xc */
+            sba->iodc = &pluto_iodc;
+        }
+        writeq((void *)F_EXTEND(ASTRO_HPA + 0x2300), 0x40000000ULL);
+        writeq((void *)F_EXTEND(ASTRO_HPA + 0x2308), 0xffffffffc0000000ULL);
+    }
+#endif
 
     /* Memory split into various regions on PA2.0 machines */
     memsplit_addr = romfile_loadint("/etc/hppa/memsplit-addr", 0);
