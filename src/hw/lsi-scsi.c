@@ -276,6 +276,7 @@ lsi_scsi_pci_match(struct pci_device *pci)
         return 0;
     switch (pci->device) {
     case PCI_DEVICE_ID_LSI_53C895A:
+    case PCI_DEVICE_ID_NCR_53C875:  /* QEMU lsi53c875, for HP-UX 11.31 */
     case PCI_DEVICE_ID_NCR_53C810:
         return 1;
     default:
