@@ -1292,12 +1292,22 @@ static void parisc_serial_out(char c)
     }
 }
 
+/*
+ * After the firmware starts the boot loader, the OS can draw on the STI
+ * console itself (the HP-UX ITE does). Then the STI console gets only the
+ * text that the OS writes through ENTRY_IO_COUT, and the firmware's own
+ * messages go to the serial port only.
+ */
+static int sti_os_started;
+static int sti_os_cout;
+
 static void parisc_putchar_internal(char c)
 {
     if (HPA_is_LASI_graphics(PAGE0->mem_cons.hpa))
         sti_putc(c);
     else if (HPA_is_STI_console(PAGE0->mem_cons.hpa)) {
-        sti_putc(c);
+        if (!sti_os_started || sti_os_cout)
+            sti_putc(c);
         parisc_serial_out(c);
     } else
         parisc_serial_out(c);
@@ -1448,8 +1458,10 @@ int __VISIBLE parisc_iodc_ENTRY_IO(unsigned int *arg)
             c = (char*)ARG6;
             result[0] = len = ARG7;
             if (DEV_is_serial_device(dev) || HPA_is_STI_console(hpa)) {
+                sti_os_cout = 1;
                 while (len--)
                     printf("%c", *c++);
+                sti_os_cout = 0;
             }
             return PDC_OK;
         case ENTRY_IO_CIN: /* console input, with 5 seconds timeout */
@@ -4182,6 +4194,10 @@ static int find_sti_pci_card(void)
     foreachpci(pci) {
         if (pci->vendor == PCI_VENDOR_ID_HP && pci->device == 0x1005)
             break;
+#ifdef __LP64__
+        if (pci->vendor == PCI_VENDOR_ID_ATI && pci->device == 0x5157)
+            break;
+#endif
     }
     if (!pci)
         return 0;
@@ -4194,6 +4210,28 @@ static int find_sti_pci_card(void)
     while (pdev->pci != pci)
         pdev++;
 
+#ifdef __LP64__
+    if (pci->vendor == PCI_VENDOR_ID_ATI) {
+        /*
+         * Radeon 7500: the STI ROM in this firmware draws the console.
+         * Regions: 0 the STI ROM, 1 the frame buffer (BAR 0), 2 the
+         * registers (BAR 2).
+         */
+        extern char sti_radeon_rom[];
+        unsigned long regions[3];
+        void *regs = pci_enable_membar(pci, PCI_BASE_ADDRESS_2);
+
+        if (!regs)
+            return 0;
+        regions[0] = (unsigned long)sti_radeon_rom + 0x100;
+        regions[1] = (unsigned long)F_EXTEND(bar);
+        regions[2] = (unsigned long)F_EXTEND((uintptr_t)regs);
+        sti_image_console_init((void *)regions[0], regions, 3);
+        pci_sti_hpa = pdev->hpa;
+        mem_cons_sti_boot.hpa = pdev->hpa;
+        return 1;
+    }
+#endif
     sti_rom_init();
     sti_set_regions(F_EXTEND(bar));
     sti_console_init(&sti_proc_rom);
@@ -4709,6 +4747,7 @@ void __VISIBLE start_parisc_firmware(void)
     find_scsi_pci_card();
 
     // Initialize boot paths (graphics & keyboard)
+    sti_os_started = 0;     /* again after a reset */
     if (pdc_console != CONSOLE_SERIAL) {
 	if (artist_present())
             pdc_console = CONSOLE_GRAPHICS;
@@ -4808,6 +4847,7 @@ void __VISIBLE start_parisc_firmware(void)
         printf("Autobooting Linux kernel which was loaded by qemu...\n\n");
 	/* zero out kernel entry point in case we reset the machine: */
         linux_kernel_entry = 0;
+        sti_os_started = 1;
         start_kernel(PAGE0->mem_free, cmdline, initrd_start, initrd_end,
                 kernel_entry);
         hlt(); /* this ends the emulator */
@@ -4823,6 +4863,7 @@ void __VISIBLE start_parisc_firmware(void)
                 "Boot IO Dependent Code (IODC) revision " SEABIOS_HPPA_VERSION_STR "\n\n"
                 "%s Booted.\n", PAGE0->imm_soft_boot ? "SOFT":"HARD");
         /* actually: start_ipl(interact_ipl, iplend); */
+        sti_os_started = 1;
         start_kernel(interact_ipl, iplend, 0, 0, iplstart);
     }
 

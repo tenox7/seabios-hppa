@@ -17,6 +17,46 @@
 
 static int sti_enabled;
 static struct sti_rom *sti_console_rom;
+/* the console STI image is not this firmware's own sti_proc_rom */
+static int sti_console_image;
+
+/* routine numbers: offsets in struct sti_rom from init_graph, in words */
+#define STI_INIT_GRAPH  0
+#define STI_FONT_UNPMV  2
+#define STI_BLOCK_MOVE  3
+
+#ifdef __LP64__
+/* PA64 function descriptor: an indirect call takes the address and gp */
+struct sti_fdesc {
+    unsigned long res[2];
+    unsigned long addr;
+    unsigned long gp;
+};
+static struct sti_fdesc sti_fdesc[4];
+#define STI_OFF_ROUTINES64 0x80     /* 64-bit routines (alt_code_type 1) */
+#endif
+
+/*
+ * The routine of an STI image to call. The firmware's own image has
+ * offsets to C functions. An image built by buildstirom.py has offsets to
+ * plain code: the 64-bit firmware calls its 64-bit routines through a
+ * descriptor, as HP-UX does.
+ */
+static void *sti_routine(struct sti_rom *rom, int nr)
+{
+    u32 *off = (u32 *)&rom->init_graph;
+
+    if (!sti_console_image)
+        return (void *)rom + off[nr];
+#ifdef __LP64__
+    off = (u32 *)((void *)rom + STI_OFF_ROUTINES64);
+    sti_fdesc[nr].addr = (unsigned long)rom + off[nr];
+    asm volatile("copy %%r27,%0" : "=r" (sti_fdesc[nr].gp));
+    return &sti_fdesc[nr];
+#else
+    return (void *)rom + off[nr];
+#endif
+}
 
 static struct sti_init_flags sti_init_flags = {
         .wait = 1,
@@ -78,7 +118,7 @@ static void sti_putchar(struct sti_rom *rom, int row, int column, const char c)
                      struct sti_glob_cfg *);
 
     struct sti_rom_font *font = (void *)rom + rom->font_start;
-    sti_unpmv = (void *)rom + rom->font_unpmv;
+    sti_unpmv = sti_routine(rom, STI_FONT_UNPMV);
 
     sti_font_inptr.dest_x = column * font->width;
     sti_font_inptr.dest_y = row * font->height;
@@ -98,7 +138,7 @@ static void sti_block_move(struct sti_rom *rom, int src_x, int src_y,
                           struct sti_blkmv_inptr *,
                           struct sti_blkmv_outptr *,
                           struct sti_glob_cfg *);
-    sti_block_move = (void *)rom + rom->block_move;
+    sti_block_move = sti_routine(rom, STI_BLOCK_MOVE);
 
     sti_blkmv_inptr.src_x = src_x;
     sti_blkmv_inptr.src_y = src_y;
@@ -124,6 +164,20 @@ void sti_set_regions(unsigned long base)
     sti_glob_cfg.region_ptrs[3] = base + (0xf8380000 - LASI_GFX_HPA);
 }
 
+/*
+ * Use an STI image that buildstirom.py made (the STI part of a PCI ROM,
+ * from offset 0x100), with its regions at the given addresses.
+ */
+void sti_image_console_init(struct sti_rom *rom, unsigned long *regions, int n)
+{
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(sti_glob_cfg.region_ptrs); i++)
+        sti_glob_cfg.region_ptrs[i] = i < n ? regions[i] : 0;
+    sti_console_image = 1;
+    sti_console_init(rom);
+}
+
 void sti_console_init(struct sti_rom *rom)
 {
     int (*sti_init)(struct sti_init_flags *,
@@ -131,7 +185,7 @@ void sti_console_init(struct sti_rom *rom)
                     struct sti_init_outptr *,
                     struct sti_glob_cfg *);
 
-    sti_init = (void *)rom + rom->init_graph;
+    sti_init = sti_routine(rom, STI_INIT_GRAPH);
     sti_glob_cfg.ext_ptr = (sti_ptr_t)&sti_glob_ext_cfg;
     sti_init_inptr.ext_ptr = (sti_ptr_t)&sti_init_inptr_ext;
 

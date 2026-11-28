@@ -98,7 +98,20 @@ def main():
     p.add_argument("--region-map", default="0x10,0x10,0x10,0x10",
                    type=lambda x: [int(v, 0) for v in x.split(",")])
     p.add_argument("--class-code", type=lambda x: int(x, 0), default=0x038000)
+    # A PCI ROM image to put before the STI image, such as the card's x86
+    # VGA BIOS: X on HP-UX 11.31 runs it (gvid_him_cons). The out file is
+    # then the whole PCI ROM.
+    p.add_argument("--prepend")
     a = p.parse_args()
+    pre = bytearray()
+    if a.prepend:
+        pre = bytearray(open(a.prepend, "rb").read())
+        assert pre[0:2] == b"\x55\xaa" and len(pre) % 512 == 0
+        pcir = struct.unpack_from("<H", pre, 0x18)[0]
+        assert pre[pcir:pcir + 4] == b"PCIR"
+        assert struct.unpack_from("<H", pre, pcir + 0x10)[0] * 512 == len(pre)
+        pre[pcir + 0x15] &= 0x7f                     # not the last image
+        pre[6] = (pre[6] - sum(pre)) & 0xff          # x86 checksum byte
 
     img = bytearray(open(a.bin32, "rb").read())
     s32 = read_nm(a.nm32)
@@ -133,7 +146,9 @@ def main():
         pos = align(pos + len(f), 32)
     assert pos <= fend, "fonts do not fit"
     for i, st in enumerate(starts):
-        nxt = starts[i + 1] - st if i + 1 < len(starts) else 0
+        # next_font: offset from the first font (STI_FONT_OFFSET in
+        # stirom.c). HP-UX ite1_get_fontrom() reads it that way.
+        nxt = starts[i + 1] - starts[0] if i + 1 < len(starts) else 0
         put32(img, st + 8, nxt)
     put32(img, OFF_FONT_START, starts[0])
 
@@ -151,7 +166,9 @@ def main():
     img += bytes(align(len(img) + 4, 32) - len(img))
     total = STI_OFFSET + len(img)
     rom_size = align(total, 512)
-    pages = align(rom_size, 4096) // 4096
+    # Region 0 covers the whole PCI ROM, with the image before the STI
+    # image (--prepend).
+    pages = align(len(pre) + rom_size, 4096) // 4096
     r0 = s32["sti_region_list"]
     reg0 = struct.unpack_from(">I", img, r0)[0]
     reg0 = (reg0 & ~0x3fff) | pages          # length: low 14 bits
@@ -179,7 +196,7 @@ def main():
     rmap = bytes(a.region_map)
     rom[REGION_MAP_OFFSET:REGION_MAP_OFFSET + len(rmap)] = rmap
     rom[STI_OFFSET:STI_OFFSET + len(img)] = img
-    open(a.out, "wb").write(rom)
+    open(a.out, "wb").write(bytes(pre) + rom)
 
 
 if __name__ == "__main__":
