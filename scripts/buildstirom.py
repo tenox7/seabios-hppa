@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-# Build the PCI expansion ROM of an HP VISUALIZE-EG (Artist on PCI) card:
-# a PCI ROM header, the region map and an STI ROM image with 32-bit code
-# and 64-bit (alternate) code.
+# Build the PCI expansion ROM of a graphics card for PA-RISC: an HP
+# VISUALIZE-EG (Artist on PCI), or an ATI Radeon 7500 (src/parisc/stirom.c
+# built with STI_RADEON). The ROM has a PCI ROM header, the region map and
+# an STI ROM image with 32-bit code and 64-bit (alternate) code.
 #
 # This file may be distributed under the terms of the GNU LGPLv3 license.
 #
@@ -93,6 +94,10 @@ def main():
     # Keep the Artist ID of stirom.c: HP-UX has its own routines for the
     # real EG ID (0x2d08c0a7), and they use STI regions this card lacks.
     p.add_argument("--graphics-id", type=lambda x: int(x, 0))
+    # Config space offset of the BAR of each STI region (0x30 = the ROM)
+    p.add_argument("--region-map", default="0x10,0x10,0x10,0x10",
+                   type=lambda x: [int(v, 0) for v in x.split(",")])
+    p.add_argument("--class-code", type=lambda x: int(x, 0), default=0x038000)
     a = p.parse_args()
 
     img = bytearray(open(a.bin32, "rb").read())
@@ -163,13 +168,16 @@ def main():
     rom[0x18:0x1a] = struct.pack("<H", PCIR_OFFSET)
     rom[PCIR_OFFSET:PCIR_OFFSET + 0x18] = (
         b"PCIR" + struct.pack("<HHHHB", a.vendor, a.device, 0, 0x18, 0)
-        + bytes([0x00, 0x80, 0x03])                  # class: display, other
+        + struct.pack("<I", a.class_code)[:3]        # class code
         + struct.pack("<HH", rom_size // 512, 1)
         + bytes([0x10, 0x80, 0, 0]))                 # code type, last image
-    # Region map: config space offset of the BAR for each STI region. All
-    # are in BAR 0, also region 0 (the ROM): the card shows the ROM at the
-    # start of BAR 0 too. HP-UX finds the card by the region 0 address.
-    rom[REGION_MAP_OFFSET:REGION_MAP_OFFSET + 4] = bytes([0x10] * 4)
+    # Region map: config space offset of the BAR for each STI region. On
+    # the Artist all are in BAR 0, also region 0 (the ROM): the card shows
+    # the ROM at the start of BAR 0 too. HP-UX finds the card by the region
+    # 0 address. On the Radeon region 0 is the ROM BAR (0x30), region 1 the
+    # frame buffer (BAR 0) and region 2 the registers (BAR 2).
+    rmap = bytes(a.region_map)
+    rom[REGION_MAP_OFFSET:REGION_MAP_OFFSET + len(rmap)] = rmap
     rom[STI_OFFSET:STI_OFFSET + len(img)] = img
     open(a.out, "wb").write(rom)
 

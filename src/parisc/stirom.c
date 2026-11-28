@@ -47,12 +47,28 @@
 
 static const __stidata char user_data[256] __aligned(32);
 
+#ifdef STI_RADEON
+/*
+ * STI ROM of an ATI Radeon 7500 (QEMU ati-vga, model rv200) on a PA-RISC PCI
+ * bus: region 0 is the ROM (ROM BAR), region 1 the frame buffer (BAR 0),
+ * region 2 the registers (BAR 2). See the region map in buildstirom.py.
+ * The text console is 1280x1024 with 8 bits per pixel and a palette.
+ */
+#define RADEON_FB_PAGES         2048    /* 8 MB */
+#define RADEON_REG_PAGES        16      /* 64 KB */
+static const region_t sti_region_list[STI_REGION_MAX] __stidata __aligned(32) = {
+    { .region_desc = { .offset = 0, .btlb = 1, .length = 2 }, },
+    { .region_desc = { .offset = 0, .btlb = 1, .length = RADEON_FB_PAGES }, },
+    { .region_desc = { .offset = 0, .length = RADEON_REG_PAGES, .last = 1 }, },
+};
+#else
 static const region_t sti_region_list[STI_REGION_MAX] __stidata __aligned(32) = {
     { .region_desc = { .offset = 0, .btlb = 1, .length = 2 }, },
     { .region_desc = { .offset = (ARTIST_FB_ADDR - LASI_GFX_HPA) / 4096, .btlb = 1, .length = (ARTIST_FB_ADDR - LASI_GFX_HPA) / 4096} },
     { .region_desc = { .offset = (0xf8100000 - LASI_GFX_HPA)/ 4096, .btlb = 1, .length = ((0xf8380000-0xf8100000) / 4096), } },
     { .region_desc = { .offset = (0xf8380000 - LASI_GFX_HPA)/ 4096, .sys_only = 1, .length = 1, .last = 1, } }
 };
+#endif
 
 static struct font __stifont sti_rom_font_8x16 = {
     .hdr = {
@@ -3288,18 +3304,103 @@ struct sti_rom __stiheader sti_proc_rom = {
     .type = { 0x03, 0x03, 0x03, 0x03 },
     .num_mons = ARRAY_SIZE(sti_mon_table),
     .revno = { 0x84, 0x07 },
+#ifdef STI_RADEON
+    .graphics_id = { 0x10025157, 0x00000000 },
+    /*
+     * HP-UX 11.31 gvid_check_sti(): gvid claims a PCI card with an STI
+     * image only when this bit is set. Without it, gvid leaves the card
+     * to the HP graph3 driver, which does not know the Radeon.
+     */
+    .ext_bus_support = 0x04,
+#else
     .graphics_id = { 0x2b4ded6d, 0x40a00499 },
+#endif
 };
 
 /*
  * HP-UX copies each STI routine to RAM on its own, so a routine must not
  * call code outside of it: inline the helpers.
  */
+#ifdef STI_RADEON
+#define RADEON_WIDTH            1280
+#define RADEON_HEIGHT           1024
+#define RADEON_PITCH            1280    /* bytes per line at 8 bpp */
+
+#define R_CRTC_GEN_CNTL         0x0050
+#define R_CRTC_EXT_CNTL         0x0054
+#define R_DAC_CNTL              0x0058
+#define R_PALETTE_INDEX         0x00b0
+#define R_PALETTE_DATA          0x00b4
+#define R_CNFG_CNTL             0x00e0
+#define R_CRTC_H_TOTAL_DISP     0x0200
+#define R_CRTC_V_TOTAL_DISP     0x0208
+#define R_CRTC_OFFSET           0x0224
+#define R_CRTC_OFFSET_CNTL      0x0228
+#define R_CRTC_PITCH            0x022c
+#define R_SURFACE_CNTL          0x0b00
+
+static __always_inline void write_radeon(struct sti_glob_cfg *cfg,
+                                         int reg, u32 val)
+{
+    gsc_writel(STI_F_EXTEND(cfg->region_ptrs[2] + reg), val);
+}
+
+/* the frame buffer byte of pixel x, y */
+static __always_inline u8 *radeon_fb(struct sti_glob_cfg *cfg, int x, int y)
+{
+    return (u8 *)STI_F_EXTEND(cfg->region_ptrs[1]) + y * RADEON_PITCH + x;
+}
+
+/* fill one line of w pixels with colour c */
+static __always_inline void radeon_fill_line(u8 *d, int w, u8 c)
+{
+    unsigned long v = c;
+    int x = 0;
+
+    v |= v << 8;
+    v |= v << 16;
+#ifdef __LP64__
+    v |= v << 32;
+#endif
+    while (x < w && ((unsigned long)(d + x) & (sizeof(v) - 1)))
+        d[x++] = c;
+    for (; x + (int)sizeof(v) <= w; x += sizeof(v))
+        *(unsigned long *)(d + x) = v;
+    for (; x < w; x++)
+        d[x] = c;
+}
+
+/* copy one line of w pixels, also when s and d overlap */
+static __always_inline void radeon_copy_line(u8 *d, const u8 *s, int w)
+{
+    int x;
+
+    if (!(((unsigned long)d | (unsigned long)s | w) & (sizeof(long) - 1))) {
+        unsigned long *dl = (unsigned long *)d;
+        const unsigned long *sl = (const unsigned long *)s;
+        int n = w / sizeof(long);
+        if (d > s)
+            for (x = n - 1; x >= 0; x--)
+                dl[x] = sl[x];
+        else
+            for (x = 0; x < n; x++)
+                dl[x] = sl[x];
+        return;
+    }
+    if (d > s)
+        for (x = w - 1; x >= 0; x--)
+            d[x] = s[x];
+    else
+        for (x = 0; x < w; x++)
+            d[x] = s[x];
+}
+#else
 static __always_inline void write_artist(struct sti_glob_cfg *cfg,
                                          int reg, u32 val)
 {
     gsc_writel(STI_F_EXTEND(cfg->region_ptrs[2] + reg), val);
 }
+#endif
 
 static int __stifunc("state_mgmt") sti_state_mgmt(struct sti_state_flags *flags,
                                                   struct sti_state_inptr *in,
@@ -3313,6 +3414,35 @@ static int __stifunc("state_mgmt") sti_state_mgmt(struct sti_state_flags *flags,
     return 0;
 }
 
+#ifdef STI_RADEON
+static u32 __stifunc("block_move") sti_bmove(struct sti_blkmv_flags *flags,
+                                             struct sti_blkmv_inptr *in,
+                                             struct sti_blkmv_outptr *out,
+                                             struct sti_glob_cfg *cfg)
+{
+    int y, w = in->width, h = in->height;
+    u8 *d = radeon_fb(cfg, in->dest_x, in->dest_y);
+
+    if (flags->clear) {
+        for (y = 0; y < h; y++, d += RADEON_PITCH)
+            radeon_fill_line(d, w, in->bg_color);
+    } else {
+        u8 *s = radeon_fb(cfg, in->src_x, in->src_y);
+        if (in->dest_y > in->src_y) {
+            /* moving down: start at the bottom line */
+            s += (h - 1) * RADEON_PITCH;
+            d += (h - 1) * RADEON_PITCH;
+            for (y = 0; y < h; y++, s -= RADEON_PITCH, d -= RADEON_PITCH)
+                radeon_copy_line(d, s, w);
+        } else {
+            for (y = 0; y < h; y++, s += RADEON_PITCH, d += RADEON_PITCH)
+                radeon_copy_line(d, s, w);
+        }
+    }
+    out->errno = 0;
+    return 0;
+}
+#else
 static u32 __stifunc("block_move") sti_bmove(struct sti_blkmv_flags *flags,
                                              struct sti_blkmv_inptr *in,
                                              struct sti_blkmv_outptr *out,
@@ -3340,6 +3470,7 @@ static u32 __stifunc("block_move") sti_bmove(struct sti_blkmv_flags *flags,
     out->errno = 0;
     return 0;
 }
+#endif
 
 /*
  * Can not call millicode routines in STI ROM code.  No switch either:
@@ -3381,6 +3512,28 @@ static int __stifunc("font_unpmv") sti_font_unpmv(struct sti_font_flags *flags,
     if (bpc & 128) y += c << 7;
     src = &font->font[y];
 
+#ifdef STI_RADEON
+    {
+        u8 *d = radeon_fb(cfg, in->dest_x, in->dest_y);
+        u8 fg = in->fg_color, bg = in->bg_color;
+        int x;
+
+        pitch = (width + 7) / 8;
+        for (y = 0; y < bpc; y += pitch, d += RADEON_PITCH) {
+            u32 bits = src[y+0] << 24;
+            if (pitch >= 2)
+                bits |= src[y+1] << 16;
+            if (pitch >= 3)
+                bits |= src[y+2] << 8;
+            if (pitch >= 4)
+                bits |= src[y+3];
+            for (x = 0; x < width; x++, bits <<= 1)
+                d[x] = (bits & 0x80000000) ? fg : bg;
+        }
+    }
+    out->errno = 0;
+    return 0;
+#else
     write_artist(cfg, ARTIST_VRAM_IDX,
         (in->dest_y << 13) | (in->dest_x << 2));
 
@@ -3406,8 +3559,74 @@ static int __stifunc("font_unpmv") sti_font_unpmv(struct sti_font_flags *flags,
     }
     out->errno = 0;
     return 0;
+#endif
 }
 
+#ifdef STI_RADEON
+/*
+ * Set 1280x1024 with 8 bits per pixel. QEMU's ati-vga takes the mode from
+ * the CRTC registers when CRTC_EXT_DISP_EN and CRTC_EN change, so turn
+ * them off first: the X server may have left a 32 bpp mode.
+ */
+static int __stifunc("init_graph") sti_init_graph(struct sti_init_flags *flags,
+        struct sti_init_inptr *in,
+        struct sti_init_outptr *out,
+        struct sti_glob_cfg *cfg)
+{
+    int y;
+
+    /*
+     * Swap the register aperture for a big endian CPU. 0x30000030 is what
+     * HP-UX writes, and it reads the same whether the swap is on or off.
+     */
+    write_radeon(cfg, R_CNFG_CNTL, 0x30000030);
+    write_radeon(cfg, R_SURFACE_CNTL, 0);       /* no frame buffer swap */
+    write_radeon(cfg, R_CRTC_GEN_CNTL, 0);
+    write_radeon(cfg, R_CRTC_H_TOTAL_DISP,
+                 ((RADEON_WIDTH / 8 - 1) << 16) | (1688 / 8 - 1));
+    write_radeon(cfg, R_CRTC_V_TOTAL_DISP,
+                 ((RADEON_HEIGHT - 1) << 16) | (1066 - 1));
+    write_radeon(cfg, R_CRTC_OFFSET, 0);
+    write_radeon(cfg, R_CRTC_OFFSET_CNTL, 0);
+    write_radeon(cfg, R_CRTC_PITCH, RADEON_PITCH / 8);
+    write_radeon(cfg, R_DAC_CNTL, 0xff000100);  /* 8 bit DAC, mask 0xff */
+    write_radeon(cfg, R_CRTC_EXT_CNTL, 0x00008000);     /* CRT on */
+    /* CRTC_EXT_DISP_EN | CRTC_EN | 8 bpp */
+    write_radeon(cfg, R_CRTC_GEN_CNTL, 0x03000200);
+
+    out->errno = 0;
+    cfg->text_planes = in->text_planes;
+    if (cfg->text_planes <= 0 || cfg->text_planes > 3)
+        cfg->text_planes = 3;
+    out->text_planes = cfg->text_planes;
+    cfg->onscreen_x = RADEON_WIDTH;
+    cfg->onscreen_y = RADEON_HEIGHT;
+    cfg->offscreen_x = 0;
+    cfg->offscreen_y = 0;
+    cfg->total_x = RADEON_WIDTH;
+    cfg->total_y = RADEON_HEIGHT;
+
+    if (flags->init_cmap_tx) {
+        /* the STI colours 0 to 7, as on the Artist */
+        write_radeon(cfg, R_PALETTE_INDEX, 0);
+        write_radeon(cfg, R_PALETTE_DATA, 0x000000);    /* black */
+        write_radeon(cfg, R_PALETTE_DATA, 0xffffff);    /* white */
+        write_radeon(cfg, R_PALETTE_DATA, 0xff0000);    /* red */
+        write_radeon(cfg, R_PALETTE_DATA, 0xffff00);    /* yellow */
+        write_radeon(cfg, R_PALETTE_DATA, 0x00ff00);    /* green */
+        write_radeon(cfg, R_PALETTE_DATA, 0x00ffff);    /* cyan */
+        write_radeon(cfg, R_PALETTE_DATA, 0x0000ff);    /* blue */
+        write_radeon(cfg, R_PALETTE_DATA, 0xff00ff);    /* magenta */
+    }
+
+    if (flags->clear) {
+        u8 *d = radeon_fb(cfg, 0, 0);
+        for (y = 0; y < RADEON_HEIGHT; y++, d += RADEON_PITCH)
+            radeon_fill_line(d, RADEON_WIDTH, 0);
+    }
+    return 0;
+}
+#else
 static int __stifunc("init_graph") sti_init_graph(struct sti_init_flags *flags,
         struct sti_init_inptr *in,
         struct sti_init_outptr *out,
@@ -3461,6 +3680,7 @@ static int __stifunc("init_graph") sti_init_graph(struct sti_init_flags *flags,
     }
     return 0;
 }
+#endif
 
 static __stifunc("self_test") int sti_self_test(struct sti_init_flags *flags,
                                                 struct sti_init_inptr *in,
@@ -3548,11 +3768,17 @@ int __stifunc("set_cm_entry") sti_set_cm_entry(struct setcm_flags *flags,
                                                struct setcm_outptr *out,
                                                struct sti_glob_cfg *cfg)
 {
+#ifdef STI_RADEON
+    (void)flags;
+    write_radeon(cfg, R_PALETTE_INDEX, in->entry & 0xff);
+    write_radeon(cfg, R_PALETTE_DATA, in->value & 0xffffff);
+#else
     u32 *cmap = STI_F_EXTEND(cfg->region_ptrs[1]);
     (void)flags;
     (void)cfg;
 
     cmap[in->entry & 0xffff] = in->value;
+#endif
     out->errno = 0;
     return 0;
 }

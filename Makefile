@@ -111,12 +111,15 @@ endif
 	  DIRS="" OUT=out/    BITS=32 BIT_SUFFIX=""   CROSS_PREFIX=hppa-linux-gnu-    $(MAKE) -f Makefile.parisc all
 	  DIRS="" OUT=out-64/ BITS=64 BIT_SUFFIX="64" CROSS_PREFIX=hppa64-linux-gnu-  $(MAKE) -f Makefile.parisc all
 	$(PYTHON) scripts/buildstirom.py out/sti32.bin out/sti32.nm out-64/sti64.bin out-64/sti64.nm out/hppa-sti-artist.rom
+	$(PYTHON) scripts/buildstirom.py out/stiradeon32.bin out/stiradeon32.nm out-64/stiradeon64.bin out-64/stiradeon64.nm out/hppa-sti-radeon.rom \
+		--vendor 0x1002 --device 0x5157 --class-code 0x030000 --region-map 0x30,0x10,0x18
 
 # Install parisc firmware into qemu pc-bios directory
 parisc-qemu-install: parisc
 	hppa-linux-gnu-objcopy   -S out/hppa-firmware.img       ../../pc-bios/hppa-firmware.img
 	hppa64-linux-gnu-objcopy -S out-64/hppa-firmware64.img  ../../pc-bios/hppa-firmware64.img
 	cp out/hppa-sti-artist.rom ../../pc-bios/hppa-sti-artist.rom
+	cp out/hppa-sti-radeon.rom ../../pc-bios/hppa-sti-radeon.rom
 
 # Make definitions
 .PHONY : all clean distclean parisc FORCE
