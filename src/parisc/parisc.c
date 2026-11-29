@@ -3148,6 +3148,7 @@ static int pdc_pat_chassis_log(unsigned long *arg)
 static int pdc_pat_complex(unsigned long *arg)
 {
     unsigned long option = ARG1;
+    unsigned long *result = (unsigned long *)ARG2;
 
     /* NOTE: We return PDC_BAD_PROC unconditionally. That way HP-UX reports:
      * pat_init_pd: will default to single cell
@@ -3159,6 +3160,17 @@ static int pdc_pat_complex(unsigned long *arg)
         case PDC_PAT_COMPLEX_GET_STABLE_PROFILE:
         case PDC_PAT_COMPLEX_GET_ALL_CELL_STATES:
             return PDC_BAD_OPTION;      /* we do not support complex */
+        case 0:
+        case 6:
+            /* HP-UX 11.31: the STM info tool "system" (tlmisc.sl
+               tl_pdc_pat_complex) asks at boot. It takes PDC_BAD_PROC
+               and PDC_BAD_OPTION as "no complex information". */
+            return PDC_BAD_OPTION;
+        case 13:
+            /* HP-UX 11.31 SFM (libsfmal.1): number of FRU handles, then it
+               reads each one with option 6. No complex FRUs here. */
+            result[0] = 0;
+            return PDC_OK;
     }
     printf("\n\nSeaBIOS: Unimplemented PDC_PAT_COMPLEX function %lu called with ARG2=%lx ARG3=%lx ARG4=%lx\n",
             option, ARG2, ARG3, ARG4);
@@ -3210,6 +3222,10 @@ static int pdc_pat_cpu(unsigned long *arg, unsigned long narrow_mode)
         case PDC_PAT_CPU_RENDEZVOUS:
             ARG1 = 1;
             return pdc_proc(arg);
+        case PDC_PAT_CPU_DELETE:
+            /* HP-UX 11.31: the STM CPU code (tlcpu.sl) calls option 1 at
+               boot with the CPU HPA in ARG2. CPUs can't be taken away here. */
+            return PDC_BAD_OPTION;
         default:
             break;
     }
@@ -3355,6 +3371,13 @@ static int pdc_pat_io(unsigned long *arg)
             return PDC_OK;  /* no hard-fail mode in QEMU */
         case PDC_PAT_IO_GET_HARD_FAIL_ENABLE:
             result[0] = 0;  /* HFE bit off */
+            return PDC_OK;
+        case PDC_PAT_IO_READ_HOST_BRIDGE_INFO:
+            /* HP-UX 11.31 pat_io_get_lba_logs: result[0] = number of
+               error log entries in the buffer (ARG4). No LBA errors here. */
+            result[0] = 0;
+            return PDC_OK;
+        case PDC_PAT_IO_CLEAR_HOST_BRIDGE_INFO:
             return PDC_OK;
         case PDC_PAT_IO_GET_HINT_TABLE_SIZE:
         case PDC_PAT_IO_GET_HINT_TABLE:
@@ -3593,6 +3616,13 @@ int __VISIBLE parisc_pdc_entry(unsigned long *arg, unsigned long narrow_mode)
         case PDC_SYSTEM_INFO:
             if (pat_only())
                 return PDC_BAD_PROC;
+            if (ARG1 == PDC_SYSINFO_RETURN_INFO_SIZE)
+                return PDC_BAD_PROC;
+            break;
+
+        case PDC_PAT_SYSTEM_INFO:
+            /* Same options as PDC_SYSTEM_INFO. HP-UX 11.11, 11.23 and 11.31
+               ask for the info size at boot (11.31: pdcinfo, SFM). */
             if (ARG1 == PDC_SYSINFO_RETURN_INFO_SIZE)
                 return PDC_BAD_PROC;
             break;
