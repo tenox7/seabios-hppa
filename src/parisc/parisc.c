@@ -249,7 +249,10 @@ static unsigned int cpu_clock_mhz = CPU_CLOCK_MHZ;
  * Emulate the power switch button flag in head section of firmware.
  * Bit 31 (the lowest bit) is the status of the power switch.
  * This bit is "1" if the button is NOT pressed.
+ * NeXTSTEP 3.3 reads bit 0 (the highest bit) instead, and shuts down when it
+ * is "0", so that bit holds the same status.
  */
+#define POWERSW_RELEASED 0x80000001
 int powersw_nop;
 int *powersw_ptr;
 
@@ -1521,13 +1524,16 @@ int __VISIBLE parisc_iodc_ENTRY_IO(unsigned int *arg)
                     // read one block at least.
                     if (bytes_requested && (bytes_requested < disk_op.drive_fl->blksize))
                         bytes_requested = disk_op.drive_fl->blksize;
-                    /* reqsize must be multiple of 2K */
-                    if (bytes_requested & (FW_BLOCKSIZE-1))
+                    /*
+                     * The spec wants size and medium start in multiples of 2K.
+                     * The NeXTSTEP 3.3 boot loader reads single 1K fragments of
+                     * its file system, so take any multiple of the block size.
+                     */
+                    if (bytes_requested % disk_op.drive_fl->blksize)
                         return PDC_INVALID_ARG;
                     /* reqsize must not be bigger than maxsize */
                     // if (bytes_requested > ARG8) return PDC_INVALID_ARG;
-                    /* medium start must be 2K aligned */
-                    if (ARG5 & (FW_BLOCKSIZE-1))
+                    if (ARG5 % disk_op.drive_fl->blksize)
                         return PDC_INVALID_ARG;
 #if PDC_VERY_STRICT
                     /* If we are strict, a 715 may not be able to boot from some ODE CD-ROMS. */
@@ -2689,7 +2695,7 @@ static int pdc_soft_power(unsigned long *arg)
         case PDC_SOFT_POWER_ENABLE:
             /* put soft power button under hardware (ARG3=0) or
              * software (ARG3=1) control. */
-            *powersw_ptr = (ARG3 & 1) << 8 | (*powersw_ptr & 1);
+            *powersw_ptr = (ARG3 & 1) << 8 | (*powersw_ptr & POWERSW_RELEASED);
             check_powersw_button();
             NO_COMPAT_RETURN_VALUE(ARG2);
             return PDC_OK;
@@ -4692,7 +4698,7 @@ void __VISIBLE start_parisc_firmware(void)
     PAGE0->pad0[3] = PORT_QEMU_CFG_CTL;
     PAGE0->pad0[4] = 0x01;  /* reserved for emulated power switch button */
     if (powerswitch_supported())
-        *powersw_ptr = 0x01; /* button not pressed, hw controlled. */
+        *powersw_ptr = POWERSW_RELEASED; /* button not pressed, hw controlled. */
 
     /* PAGE0->imm_hpa - is set later (MEMORY_HPA) */
     PAGE0->imm_spa_size = ram_size_low;
